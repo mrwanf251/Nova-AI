@@ -1,47 +1,80 @@
 
 import OpenAI from "openai";
 import { NextResponse } from "next/server";
+import { createClient } from "@/utils/supabase/server";
 
 export const runtime = "nodejs";
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
-
 export async function POST(request: Request) {
   try {
+    const supabase = await createClient();
+
+    const {
+      data: { user },
+      error: authError
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return NextResponse.json(
+        { error: "سجل دخولك أولاً لاستخدام Nova AI" },
+        { status: 401 }
+      );
+    }
+
     const { message } = await request.json();
 
-    if (!message || typeof message !== "string") {
+    if (
+      typeof message !== "string" ||
+      !message.trim() ||
+      message.length > 10000
+    ) {
       return NextResponse.json(
-        { error: "اكتب سؤالك أولاً" },
+        { error: "الرسالة غير صالحة" },
         { status: 400 }
       );
     }
 
-    if (message.length > 10000) {
+    const { data: allowed, error: usageError } =
+      await supabase.rpc("use_daily_message");
+
+    if (usageError) {
+      console.error(usageError);
+
       return NextResponse.json(
-        { error: "الرسالة طويلة جداً" },
-        { status: 400 }
+        { error: "تعذر التحقق من رصيد الرسائل" },
+        { status: 500 }
       );
     }
+
+    if (!allowed) {
+      return NextResponse.json(
+        {
+          error: "انتهت رسائلك المجانية لهذا اليوم. عد غداً!"
+        },
+        { status: 429 }
+      );
+    }
+
+    const openai = new OpenAI({
+      apiKey: process.env.OPENAI_API_KEY
+    });
 
     const response = await openai.responses.create({
       model: "gpt-4.1-mini",
       instructions:
-        "You are Nova AI, a helpful intelligent assistant. Answer questions clearly and accurately. Reply in the same language as the user. Explain educational questions step by step.",
-      input: message,
+        "You are Nova AI. Answer accurately and helpfully. Reply in the user's language. Explain educational questions step by step.",
+      input: message
     });
 
     return NextResponse.json({
-      reply: response.output_text,
+      reply: response.output_text
     });
 
   } catch (error) {
-    console.error("Nova AI error:", error);
+    console.error("Nova AI:", error);
 
     return NextResponse.json(
-      { error: "حدث خطأ أثناء الاتصال بالذكاء الاصطناعي" },
+      { error: "حدث خطأ أثناء معالجة طلبك" },
       { status: 500 }
     );
   }
